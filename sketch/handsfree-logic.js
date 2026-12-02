@@ -119,6 +119,43 @@
     return null;
   }
 
+  // Your own camera model (the lock in app trains it on this Mac during "teach me you").
+  // The app decides when it may overrule the desk model (unlocked, >= 30 of your own photos,
+  // >= 80% sure of the frame); this only does the asking: GET /model every ~30 s, and while it
+  // is ready one frame a second to POST /classify. Anything odd (app closed, error, an answer
+  // that isn't clearly yours) means the desk model's guess stands, silently.
+  // Labels line up on purpose: the app answers "phone" / "working", which normalizeLabel also gives.
+  function createPersonal(options) {
+    const o = Object.assign({ checkEvery: 30, classifyEvery: 1, holdFor: 2.5 }, options || {});
+    let ready = false, busy = false, lastCheck = -Infinity, lastClassify = -Infinity, held = null;
+
+    function usable(a) {
+      return !!a && a.personal === true && typeof a.confidence === 'number' && isFinite(a.confidence)
+        && a.confidence >= 0 && a.confidence <= 1 && (a.label === 'phone' || a.label === 'working' || a.label === 'away');
+    }
+    return {
+      // true when it's time to ask GET /model again (and counts as asked)
+      checkDue(t) { if (t - lastCheck < o.checkEvery) return false; lastCheck = t; return true; },
+      gotModel(j) { ready = !!j && j.ready === true; if (!ready) held = null; },
+      // true when a frame should go to POST /classify now; `allowed` is false when something else
+      // says it shouldn't (e.g. bodyPose sees nobody: the model only knows phone vs working)
+      classifyDue(t, allowed) { return ready && !busy && allowed !== false && t - lastClassify >= o.classifyEvery; },
+      started(t) { busy = true; lastClassify = t; },
+      skipped() { busy = false; },
+      gotAnswer(a, t) { busy = false; held = usable(a) ? { label: a.label, confidence: a.confidence, at: t } : null; },
+      failed() { busy = false; held = null; },
+      // the guess to use for this moment: yours while its answer is fresh, otherwise the desk model's
+      apply(base, t, allowed) {
+        if (held && allowed !== false && t - held.at <= o.holdFor) {
+          return { raw: base ? base.raw : held.label, label: held.label, confidence: held.confidence, by: 'yours' };
+        }
+        return base ? Object.assign({}, base, { by: 'desk model' }) : base;
+      },
+      state(t) { return !ready ? 'off' : (held && t - held.at <= o.holdFor ? 'deciding' : 'ready'); },
+      options: o,
+    };
+  }
+
   // ?collect: which training folder this photo goes in, or why it's skipped.
   // "auto" follows the lock in app: focus round = working, break = phone.
   // person is bodyPose's presence check (null when the check is off).
@@ -138,7 +175,7 @@
     return { label };
   }
 
-  const api = { createHandsFree, normalizeLabel, collectLabel, DEFAULTS };
+  const api = { createHandsFree, createPersonal, normalizeLabel, collectLabel, DEFAULTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HandsFree = api;
 })(this);

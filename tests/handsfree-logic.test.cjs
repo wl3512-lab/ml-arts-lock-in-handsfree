@@ -1,6 +1,6 @@
 // node tests/handsfree-logic.test.cjs
 const assert = require('assert');
-const { createHandsFree, normalizeLabel, collectLabel } = require('../sketch/handsfree-logic.js');
+const { createHandsFree, createPersonal, normalizeLabel, collectLabel } = require('../sketch/handsfree-logic.js');
 
 function run(hf, label, from, to, conf = 0.9) {
   let snap;
@@ -153,6 +153,76 @@ test('collect skips an empty chair, except for the away class', () => {
   assert.deepEqual(collectLabel('away', null, nobody), { label: 'away' });
   assert.ok(collectLabel('phone', null, { seen: false, here: false }).skip, 'waits for bodyPose');
   assert.deepEqual(collectLabel('working', null, null), { label: 'working' }, 'presence check off');
+});
+
+test("the app's personal-model labels are the sketch's labels", () => {
+  // Pose.sketchLabel in Training.swift answers exactly "phone" or "working"
+  assert.equal(normalizeLabel('phone'), 'phone');
+  assert.equal(normalizeLabel('working'), 'working');
+});
+
+test('personal model: asks /model on start and every 30 s, no more', () => {
+  const p = createPersonal();
+  assert.equal(p.checkDue(0.2), true);
+  assert.equal(p.checkDue(5), false);
+  assert.equal(p.checkDue(29.9), false);
+  assert.equal(p.checkDue(30.3), true);
+});
+
+test('personal model: no frames until the app says ready, then at most one a second', () => {
+  const p = createPersonal();
+  assert.equal(p.classifyDue(1, true), false, 'not asked yet');
+  p.gotModel({ ready: false, knowsYou: 0.5, ownExamples: 12 });
+  assert.equal(p.classifyDue(2, true), false, 'app says not ready');
+  p.gotModel({ ready: true, knowsYou: 0.86, ownExamples: 48 });
+  assert.equal(p.classifyDue(3, true), true);
+  p.started(3);
+  assert.equal(p.classifyDue(3.5, true), false, 'one in flight / under a second');
+  p.gotAnswer({ label: 'phone', confidence: 0.9, personal: true }, 3.4);
+  assert.equal(p.classifyDue(3.8, true), false, 'under a second since the last frame');
+  assert.equal(p.classifyDue(4.1, true), true);
+  assert.equal(p.classifyDue(4.1, false), false, 'bodyPose sees nobody: don\'t ask');
+});
+
+test('personal model: yours decides while its answer is fresh, then the desk model again', () => {
+  const p = createPersonal();
+  p.gotModel({ ready: true });
+  const base = { raw: 'On phone', label: 'phone', confidence: 0.55 };
+  assert.deepEqual(p.apply(base, 0, true), { ...base, by: 'desk model' });
+  p.started(1); p.gotAnswer({ label: 'working', confidence: 0.93, personal: true }, 1.2);
+  const g = p.apply(base, 2, true);
+  assert.equal(g.label, 'working'); assert.equal(g.confidence, 0.93); assert.equal(g.by, 'yours'); assert.equal(g.raw, 'On phone');
+  assert.equal(p.state(2), 'deciding');
+  assert.equal(p.apply(base, 4, true).by, 'desk model', 'stale answer expires');
+  assert.equal(p.apply(base, 2, false).by, 'desk model', 'not allowed right now');
+});
+
+test('personal model: personal:false, errors, garbage and app-closed all fall back to the desk model', () => {
+  const base = { raw: 'Working', label: 'working', confidence: 0.8 };
+  const answers = [
+    { label: 'phone', confidence: 0.6, personal: false },     // the app's gate said no
+    { label: 'phone', confidence: 'high', personal: true },   // junk
+    { label: 'banana', confidence: 0.99, personal: true },
+    { label: 'phone', confidence: 1.7, personal: true },
+    null, undefined, {},
+  ];
+  for (const a of answers) {
+    const p = createPersonal();
+    p.gotModel({ ready: true });
+    p.started(1); p.gotAnswer(a, 1.1);
+    assert.equal(p.apply(base, 1.2, true).by, 'desk model', JSON.stringify(a));
+    assert.equal(p.apply(base, 1.2, true).label, 'working');
+  }
+  const p = createPersonal();
+  p.gotModel({ ready: true });
+  p.started(1); p.gotAnswer({ label: 'phone', confidence: 0.9, personal: true }, 1.1);
+  p.failed();                                  // fetch failed (app closed): drop yours at once
+  assert.equal(p.apply(base, 1.2, true).by, 'desk model');
+  p.gotAnswer({ label: 'phone', confidence: 0.9, personal: true }, 1.3);
+  p.gotModel(null);                            // GET /model failed or answered not ready: off
+  assert.equal(p.apply(base, 1.4, true).by, 'desk model');
+  assert.equal(p.state(1.4), 'off');
+  assert.equal(p.classifyDue(5, true), false);
 });
 
 console.log(`\n${passed} passed`);

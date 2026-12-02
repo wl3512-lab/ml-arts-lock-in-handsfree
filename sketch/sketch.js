@@ -3,7 +3,7 @@
 // handsfree-logic.js turns its guesses into start / pause / dim.
 // Based on the class example "Image Classification with Teachable Machine and ml5.js".
 
-let video, classifier, bodyPose, hf;
+let video, classifier, bodyPose, hf, personal;
 // Presence check: a pretrained bodyPose (MoveNet) decides "is anyone here?",
 // which works in any room. The desk model only decides working vs phone.
 // Without it, an empty room the desk model never saw can read as "phone 100%".
@@ -23,7 +23,14 @@ const COLORS = {
 };
 const PHONE_YELLOW = [255, 214, 90];
 // The lock in menu bar app listens here (PhoneBridge.swift); nothing leaves the Mac.
-const MENUBAR = 'http://127.0.0.1:8779/phone';
+const BRIDGE = 'http://127.0.0.1:8779';
+const MENUBAR = BRIDGE + '/phone';
+// Your own camera model (trained in the lock in app, "teach me you"; it never leaves this Mac).
+// When the app says it's ready, a small frame goes to the app once a second and its answer
+// replaces the desk model's guess, but only when the app says it's sure (>= 80%, see
+// PersonalBridge.swift). The app closed, an error, or "not sure": the desk model stands.
+const personalCanvas = document.createElement('canvas');
+personalCanvas.width = personalCanvas.height = 224;
 // Watch mode (?watch=1): the lock in menu bar app opens this page when a focus
 // round starts. The app owns the timer; this page only watches for your phone,
 // and the camera is on only while the app is in focus.
@@ -56,6 +63,7 @@ function setup() {
   video.size(320, 240);
   video.hide();
   reset();
+  personal = HandsFree.createPersonal();
 
   // Lucy's desk model ships in sketch/model/, so the page starts watching with no paste.
   select('#modelUrl').value(readSaved() || 'model/');
@@ -99,11 +107,48 @@ function tick() {
     busyPose = true;
     bodyPose.detect(video, (r) => { busyPose = false; gotPoses(r); });
   }
+  personalTick(now());
   const t = now();
   if (t - lastUpdate >= 0.1 && guess.label) { lastUpdate = t; snap = hf.update(guess.label, guess.confidence, t); }
   phoneSignals(t);
   if (TRACE) traceTick(t);
   if (COLLECT) collectTick(t);
+}
+
+// The model only knows phone vs working, not whether anyone is there: if bodyPose is
+// sure nobody is in frame, leave the call to the desk model + bodyPose as before.
+function personalAllowed() { return !(presenceCheck && person.seen && !person.here); }
+
+// A 224 px centre-crop JPEG of the current frame, NOT mirrored: the app trained on
+// unmirrored photos (the desk model's frames are mirrored; this one isn't). Never stored.
+function personalFrame() {
+  const v = video && video.elt;
+  if (!v || !v.videoWidth || v.paused) return null;
+  const side = Math.min(v.videoWidth, v.videoHeight);
+  const g = personalCanvas.getContext('2d');
+  g.drawImage(v, (v.videoWidth - side) / 2, (v.videoHeight - side) / 2, side, side, 0, 0, 224, 224);
+  return personalCanvas.toDataURL('image/jpeg', 0.8);
+}
+
+function personalTick(t) {
+  if (!personal) return;
+  if (personal.checkDue(t)) {
+    fetch(BRIDGE + '/model', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(j => personal.gotModel(j))
+      .catch(() => personal.gotModel(null));   // app not running: desk model only
+  }
+  if (mode !== 'model' || !tmGuess || !personal.classifyDue(t, personalAllowed())) return;
+  const frame = personalFrame();
+  if (!frame) return;
+  personal.started(t);
+  fetch(BRIDGE + '/classify', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image: frame, base: { label: tmGuess.label || tmGuess.raw, confidence: tmGuess.confidence } }),
+  })
+    .then(r => (r.ok ? r.json() : Promise.reject()))
+    .then(j => { personal.gotAnswer(j, now()); combine(); })
+    .catch(() => { personal.failed(); combine(); });
 }
 
 function collectTick(t) {
@@ -228,16 +273,18 @@ function gotPoses(poses) {
 // Merge the two models into one guess for handsfree-logic.js.
 function combine() {
   if (mode !== 'model' || !tmGuess) return;
-  if (tmGuess.label === 'phone' && tmGuess.confidence >= hf.options.minConf) {
+  // your own model's answer (when the app is running, ready and sure) stands in for the desk model's
+  const tg = personal ? personal.apply(tmGuess, now(), personalAllowed()) : { ...tmGuess, by: 'desk model' };
+  if (tg.label === 'phone' && tg.confidence >= hf.options.minConf) {
     // a phone held up can hide your face from bodyPose, but a phone means you're here
-    guess = { ...tmGuess, by: 'desk model' };
+    guess = { ...tg };
   } else if (presenceCheck && person.seen && !person.here) {
     guess = { raw: tmGuess.raw, label: 'away', confidence: 1 - person.score, by: 'bodyPose' };
-  } else if (presenceCheck && person.seen && tmGuess.label === 'away') {
+  } else if (presenceCheck && person.seen && tg.label === 'away') {
     // someone is clearly in frame, so "away" is the desk model being unsure: call it working
     guess = { raw: tmGuess.raw, label: 'working', confidence: person.score, by: 'bodyPose' };
   } else {
-    guess = { ...tmGuess, by: 'desk model' };
+    guess = { ...tg };
   }
 }
 
@@ -349,6 +396,8 @@ function drawCamera() {
   if (mode === 'model') {
     fill(238, 241, 255, 150);
     text(`desk model: ${tmGuess ? tmGuess.raw + ' ' + (tmGuess.confidence * 100).toFixed(0) + '%' : '…'}`, x, y + h + 40);
+    const ps = personal ? personal.state(now()) : 'off';
+    text(`your model: ${ps === 'off' ? 'off (app closed or not ready)' : ps === 'deciding' ? 'deciding' : 'ready, not sure'}`, x, y + h + 72);
     text(`bodyPose: ${person.seen ? (person.here ? 'person' : 'nobody') + ' ' + (person.score * 100).toFixed(0) + '%' : 'loading…'}`, x, y + h + 56);
   }
   fill(255, 255, 255, 30);
