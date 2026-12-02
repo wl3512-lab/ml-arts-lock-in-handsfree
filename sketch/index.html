@@ -48,7 +48,7 @@
   <div class="row"><button class="primary" id="load">Load model</button><button id="demo">Demo without a model</button></div>
   <p class="small" id="status">No model yet. Demo mode: keys <kbd>1</kbd> working, <kbd>2</kbd> phone, <kbd>3</kbd> away.</p>
 
-  <label class="small check"><input type="checkbox" id="presence" checked><span> presence check (pretrained bodyPose decides if anyone is here, so a new room can't read as "phone")</span></label>
+  <label class="small check"><input type="checkbox" id="presence" checked><span> presence check + pose vote (pretrained bodyPose decides if anyone is here, so a new room can't read as "phone", and where your head and hands are gets a vote on "phone")</span></label>
 
   <h2>2 · focus length</h2>
   <select id="len"><option value="60">1 min (demo)</option><option value="1500" selected>25 min</option><option value="3000">50 min</option></select>
@@ -60,7 +60,7 @@
   <div id="log"></div>
   <p class="small">Camera frames never leave this page and are never saved.</p>
 </aside>
-<script src="handsfree-logic.js?v=11"></script>
-<script src="sketch.js?v=12"></script>
+<script src="handsfree-logic.js?v=12"></script>
+<script src="sketch.js?v=13"></script>
 </body>
 </html>

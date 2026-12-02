@@ -13,6 +13,9 @@ let person = { here: false, score: 0, seen: false };
 const PERSON_MIN = 0.3;        // mean confidence of nose, eyes, shoulders
 const PERSON_WINDOW = 1.5;     // seconds of misses before bodyPose says nobody
 const poseHist = [];
+// Pose vote: where your head and hands are (HandsFree.poseCue) is a second
+// opinion on "phone", so the desk model can't call phone on clothing alone.
+let pose = null;               // last poseCue result for the best-seen person
 let mode = 'demo';            // 'demo' (keys) or 'model'
 let guess = { label: 'away', confidence: 1, raw: 'away' };
 let snap;
@@ -139,7 +142,8 @@ function traceTick(t) {
     t: Math.round(t * 10) / 10, clock: new Date().toLocaleTimeString(),
     tm: tmGuess ? `${tmGuess.raw} ${Math.round(tmGuess.confidence * 100)}` : null,
     pose: Math.round(person.score * 100), here: person.here,
-    sees: `${guess.label} ${Math.round(guess.confidence * 100)} ${guess.by || ''}`.trim(),
+    posecue: pose ? `${Math.round(pose.phone * 100)} ${pose.why}` : null,
+    sees: `${guess.label} ${Math.round(guess.confidence * 100)} ${guess.by || ''}${guess.why ? ' · ' + guess.why : ''}`.trim(),
     state: snap.state, phone: !!snap.phoneAlert, last: ev ? `${fmt(ev.t)} ${ev.msg}` : null,
   }));
   if (traceBuf.length >= 2) {
@@ -209,12 +213,13 @@ function browserNotify() {
 
 function gotPoses(poses) {
   const names = ['nose', 'left_eye', 'right_eye', 'left_shoulder', 'right_shoulder'];
-  let best = 0;
+  let best = 0, bestKps = null;
   for (const p of poses || []) {
     const ks = p.keypoints.filter(k => names.includes(k.name));
     const mean = ks.reduce((a, k) => a + (k.confidence ?? k.score ?? 0), 0) / (ks.length || 1);
-    best = max(best, mean);
+    if (mean > best) { best = mean; bestKps = p.keypoints; }
   }
+  pose = bestKps ? HandsFree.poseCue(bestKps) : null;
   // bodyPose sometimes misses you for a single frame (no body found at all),
   // so "nobody here" needs ~1.5 s of misses: use the best score in that window.
   const t = now();
@@ -226,18 +231,25 @@ function gotPoses(poses) {
 }
 
 // Merge the two models into one guess for handsfree-logic.js.
+// "phone" is a vote: the desk model's phone confidence, pushed up when the pose
+// cue sees a phone posture (head down, hands together or raised) and pulled down
+// when it sees work (head up, hands on the desk). No pose opinion = desk model alone.
 function combine() {
   if (mode !== 'model' || !tmGuess) return;
-  if (tmGuess.label === 'phone' && tmGuess.confidence >= hf.options.minConf) {
+  const usePose = presenceCheck && person.seen && pose;
+  const v = HandsFree.votePhone(tmGuess.probs, usePose ? pose : null);
+  const by = v.poseWeight > 0 ? 'desk + pose' : 'desk model';
+  const why = usePose ? `pose ${Math.round(pose.phone * 100)}% phone: ${pose.why}` : '';
+  if (v.label === 'phone' && v.confidence >= hf.options.minConf) {
     // a phone held up can hide your face from bodyPose, but a phone means you're here
-    guess = { ...tmGuess, by: 'desk model' };
+    guess = { raw: tmGuess.raw, label: 'phone', confidence: v.confidence, by, why };
   } else if (presenceCheck && person.seen && !person.here) {
-    guess = { raw: tmGuess.raw, label: 'away', confidence: 1 - person.score, by: 'bodyPose' };
-  } else if (presenceCheck && person.seen && tmGuess.label === 'away') {
+    guess = { raw: tmGuess.raw, label: 'away', confidence: 1 - person.score, by: 'bodyPose', why };
+  } else if (presenceCheck && person.seen && v.label === 'away') {
     // someone is clearly in frame, so "away" is the desk model being unsure: call it working
-    guess = { raw: tmGuess.raw, label: 'working', confidence: person.score, by: 'bodyPose' };
+    guess = { raw: tmGuess.raw, label: 'working', confidence: person.score, by: 'bodyPose', why };
   } else {
-    guess = { ...tmGuess, by: 'desk model' };
+    guess = { raw: tmGuess.raw, label: v.label, confidence: v.confidence, by, why };
   }
 }
 
@@ -265,14 +277,17 @@ function loadDeskModel() {
 function gotResult(results) {
   if (!results || !results.length) return;
   const top = results[0];
-  tmGuess = { raw: top.label, label: HandsFree.normalizeLabel(top.label), confidence: top.confidence };
+  // every class's confidence, mapped to working / phone / away, for the pose vote
+  const probs = { working: 0, phone: 0, away: 0 };
+  for (const r of results) { const l = HandsFree.normalizeLabel(r.label); if (l) probs[l] += r.confidence; }
+  tmGuess = { raw: top.label, label: HandsFree.normalizeLabel(top.label), confidence: top.confidence, probs };
   combine();
 }
 
 function keyPressed() {
   if (mode !== 'demo') return;
   const map = { '1': 'working', '2': 'phone', '3': 'away' };
-  if (map[key]) guess = { label: map[key], raw: map[key], confidence: 1 };
+  if (map[key]) guess = { label: map[key], raw: map[key], confidence: 1, why: '' };
 }
 
 function draw() {
@@ -346,15 +361,19 @@ function drawCamera() {
   textSize(12);
   const lbl = guess.label || `? (${guess.raw})`;
   text(`sees: ${lbl}  ${(guess.confidence * 100).toFixed(0)}%${guess.by ? '  (' + guess.by + ')' : ''}`, x, y + h + 8);
+  // why: the pose cue's reason, so you can see why it did (or didn't) say phone
+  const whyH = guess.why ? 30 : 0;
+  if (guess.why) { fill(238, 241, 255, 190); text(guess.why, x, y + h + 24, w, whyH); }
+  const bar = y + h + 28 + whyH;
   if (mode === 'model') {
     fill(238, 241, 255, 150);
-    text(`desk model: ${tmGuess ? tmGuess.raw + ' ' + (tmGuess.confidence * 100).toFixed(0) + '%' : '…'}`, x, y + h + 40);
-    text(`bodyPose: ${person.seen ? (person.here ? 'person' : 'nobody') + ' ' + (person.score * 100).toFixed(0) + '%' : 'loading…'}`, x, y + h + 56);
+    text(`desk model: ${tmGuess ? tmGuess.raw + ' ' + (tmGuess.confidence * 100).toFixed(0) + '%' : '…'}`, x, bar + 12);
+    text(`bodyPose: ${person.seen ? (person.here ? 'person' : 'nobody') + ' ' + (person.score * 100).toFixed(0) + '%' : 'loading…'}`, x, bar + 28);
   }
   fill(255, 255, 255, 30);
-  rect(x, y + h + 28, w, 5, 3);
+  rect(x, bar, w, 5, 3);
   fill(guess.confidence >= hf.options.minConf ? color(166, 240, 207) : color(255, 160, 160));
-  rect(x, y + h + 28, w * guess.confidence, 5, 3);
+  rect(x, bar, w * guess.confidence, 5, 3);
 }
 
 function pulse() { return 0.5 + 0.5 * sin((millis() / 1100) * TWO_PI); }

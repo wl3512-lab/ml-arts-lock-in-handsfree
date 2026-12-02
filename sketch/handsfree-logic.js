@@ -138,7 +138,118 @@
     return { label };
   }
 
-  const api = { createHandsFree, normalizeLabel, collectLabel, DEFAULTS };
+  // ── Pose cue: a second opinion on "phone" from bodyPose (MoveNet) keypoints ──
+  // The desk model looks at the whole picture, so it can learn the wrong thing
+  // (a hoodie, a lamp). The pose cue only looks at where your head and hands are.
+  // Every distance is divided by shoulder width, so sitting closer to or further
+  // from the camera doesn't change the answer. Image y grows downward.
+  const POSE = {
+    minConf: 0.3,     // keypoints below this confidence count as "not seen"
+    minShoulder: 20,  // px; shoulders closer than this = too far / side-on, abstain
+    earDrop: [0.14, 0.30],  // nose below the ear line (÷ shoulder width): level → fully down
+    noseHeight: [0.50, 0.25], // nose above the shoulder line: level → fully down
+    together: 0.35,   // wrists closer than this (÷ shoulder width) = both hands on one thing
+    chest: 0.55,      // wrists above shoulders + this = raised (chest to face)
+    aboveHead: 0.4,   // wrists higher than nose − this = stretching, not a phone
+    chin: { dx: 0.15, dy: [0.1, 0.4] }, // a wrist right under the nose = chin on hand?
+  };
+
+  function ramp(v, from, to) { return Math.max(0, Math.min(1, (v - from) / (to - from))); }
+
+  // keypoints: MoveNet's [{ name, x, y, confidence }] (ml5 1.x; `score` also works).
+  // Returns { phone: 0..1, why, known, head, hands }.
+  //   phone 0.5 = no opinion. Above = looks like a phone, below = looks like work.
+  //   known false = the hands aren't seen well enough to say anything (never "phone").
+  function poseCue(keypoints, options) {
+    const o = Object.assign({}, POSE, options || {});
+    const k = {};
+    for (const p of keypoints || []) {
+      const c = p.confidence != null ? p.confidence : (p.score != null ? p.score : 0);
+      if (p && p.name && c >= o.minConf) k[p.name] = p;
+    }
+    const abstain = (why) => ({ phone: 0.5, why, known: false, head: null, hands: 'unknown' });
+
+    const ls = k.left_shoulder, rs = k.right_shoulder;
+    if (!ls || !rs) return abstain('shoulders not in view');
+    const sw = Math.hypot(ls.x - rs.x, ls.y - rs.y);
+    if (sw < o.minShoulder) return abstain('too far or side-on');
+    const shoulderY = (ls.y + rs.y) / 2;
+
+    // (a) head pitched down: the nose drops below the ear (or eye) line and sinks toward the shoulders
+    let head = null;
+    const nose = k.nose;
+    if (nose) {
+      const parts = [];
+      const ears = [k.left_ear, k.right_ear].filter(Boolean);
+      const eyes = [k.left_eye, k.right_eye].filter(Boolean);
+      if (ears.length) parts.push(ramp((nose.y - ears.reduce((a, e) => a + e.y, 0) / ears.length) / sw, o.earDrop[0], o.earDrop[1]));
+      // eyes sit ~0.04 shoulder widths below the ears on a level head
+      else if (eyes.length) parts.push(ramp((nose.y - eyes.reduce((a, e) => a + e.y, 0) / eyes.length) / sw + 0.04, o.earDrop[0], o.earDrop[1]));
+      parts.push(ramp((shoulderY - nose.y) / sw, o.noseHeight[0], o.noseHeight[1]));
+      head = parts.reduce((a, b) => a + b, 0) / parts.length;
+    }
+    const h = head || 0; // unknown head never pushes toward phone
+    const headWord = head === null ? 'head not seen' : head >= 0.6 ? 'head down' : head >= 0.25 ? 'head a bit down' : 'head up';
+
+    // (b) where the wrists are. (c) a wrist we can't see is "unknown", never "phone".
+    const wrists = [k.left_wrist, k.right_wrist].filter(Boolean);
+    if (!wrists.length) return Object.assign(abstain('hands not in view'), { head });
+    const zone = (w) => {
+      if (nose && w.y < nose.y - o.aboveHead * sw) return 'high';
+      if (nose && Math.abs(w.x - nose.x) < o.chin.dx * sw &&
+          w.y > nose.y + o.chin.dy[0] * sw && w.y < nose.y + o.chin.dy[1] * sw) return 'chin';
+      return w.y <= shoulderY + o.chest * sw ? 'raised' : 'low';
+    };
+    const zones = wrists.map(zone);
+    const count = (z) => zones.filter((x) => x === z).length;
+
+    let phone, hands;
+    if (wrists.length === 2 && Math.abs(wrists[0].x - wrists[1].x) < o.together * sw &&
+        Math.abs(wrists[0].y - wrists[1].y) < o.together * sw && !count('high')) {
+      // two-thumb scrolling: both hands meet in front of you
+      if (count('low') === 2) { phone = 0.6 + 0.35 * h; hands = 'hands together, low'; }
+      else { phone = 0.85 + 0.15 * h; hands = 'hands together at chest'; }
+    } else if (count('raised')) {
+      const n = count('raised');
+      phone = (n === 2 ? 0.85 : 0.72) + 0.15 * h;
+      hands = n === 2 ? 'both hands raised' : 'a hand raised';
+    } else if (count('chin')) {
+      // chin on hand looks just like a phone held at the face: let the desk model decide
+      phone = 0.5; hands = 'hand at chin (or phone at face?)';
+    } else if (count('low') === wrists.length) {
+      // hands down on the desk or keyboard. Head down here = reading or writing, not a phone.
+      phone = wrists.length === 2 ? 0.1 + 0.15 * h : 0.3 + 0.2 * h;
+      hands = wrists.length === 2 ? 'hands on desk' : 'a hand on desk, other not seen';
+    } else {
+      phone = 0.3; hands = 'hands up high (stretching?)';
+    }
+    phone = Math.max(0, Math.min(1, phone));
+    return { phone, why: `${headWord}, ${hands}`, known: true, head, hands };
+  }
+
+  // The vote: desk model (Teachable Machine) + pose cue → one guess.
+  // probs: the desk model's { working, phone, away } (from all its classes).
+  // pose: poseCue(...) or null. The pose cue gets up to POSE_WEIGHT of the
+  // "phone" vote, and less the closer it is to 0.5 (no opinion).
+  const POSE_WEIGHT = 0.5;
+  function votePhone(probs, pose, weight) {
+    const W = weight == null ? POSE_WEIGHT : weight;
+    const pr = probs || {};
+    const tmPhone = pr.phone || 0, working = pr.working || 0, away = pr.away || 0;
+    if (tmPhone + working + away <= 0) return { label: null, confidence: 0, phone: 0, poseWeight: 0 };
+    const sure = pose && pose.known ? Math.min(1, Math.abs(pose.phone - 0.5) * 2.5) : 0;
+    const w = W * sure;
+    const phone = (1 - w) * tmPhone + w * (pose ? pose.phone : 0);
+    // the rest of the vote goes to the desk model's best non-phone class, in proportion
+    const rest = working + away;
+    const other = away > working ? 'away' : 'working';
+    const otherConf = rest > 0 ? (1 - phone) * Math.max(working, away) / rest : 1 - phone;
+    return phone >= otherConf
+      ? { label: 'phone', confidence: phone, phone, poseWeight: w }
+      : { label: other, confidence: otherConf, phone, poseWeight: w };
+  }
+
+  const api = { createHandsFree, normalizeLabel, collectLabel, poseCue, votePhone, DEFAULTS, POSE, POSE_WEIGHT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HandsFree = api;
 })(this);
