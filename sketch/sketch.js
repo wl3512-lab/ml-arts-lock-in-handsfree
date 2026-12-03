@@ -96,7 +96,7 @@ function tick() {
   if (WATCH || AUTO) {
     const t0 = now();
     if (t0 - lastPoll >= 2) { lastPoll = t0; pollApp(); }
-    if (!cameraOn) { phoneSignals(t0); return; }
+    if (!cameraOn) { if (!AUTO && liveWhileOff()) releaseCamera(); phoneSignals(t0); return; }
   }
   if (video && video.elt && video.elt.paused) video.elt.play().catch(() => {});
   if (mode === 'model' && classifier && !busyTM) {
@@ -201,20 +201,41 @@ function pollApp() {
     .catch(() => { app = { reachable: false, running: false, focus: false, focusRound: false, remaining: 0 }; syncCamera(); });
 }
 
-// camera on only while the app is in a focus round (always on while auto-collecting)
+// camera on only while the app is in a focus round (always on while auto-collecting).
+// One request at a time: polls come every 2 s and the camera can take longer than
+// that to start, and a second stream that never got stopped kept the light on
+// after the session. A stream that arrives after focus ended is stopped at once.
+let camOpening = false;
 function syncCamera() {
   if (AUTO) return;
-  if (app.focus && !cameraOn) {
+  if (app.focus && !cameraOn && !camOpening) {
+    camOpening = true;
     navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } }).then(stream => {
+      camOpening = false;
+      if (!app.focus) { stopStream(stream); return; }
+      stopStream(video.elt.srcObject);
       video.elt.srcObject = stream; video.elt.play().catch(() => {});
       cameraOn = true; reset();
-    }).catch(() => {});
+    }).catch(() => { camOpening = false; });
   } else if (!app.focus && cameraOn) {
-    const st = video && video.elt && video.elt.srcObject;
-    if (st) st.getTracks().forEach(tr => tr.stop());
+    releaseCamera();
     cameraOn = false; reset(); snap = hf.snapshot();
   }
 }
+
+function stopStream(st) { if (st && st.getTracks) st.getTracks().forEach(tr => tr.stop()); }
+function releaseCamera() {
+  if (!video || !video.elt) return;
+  stopStream(video.elt.srcObject);
+  video.elt.srcObject = null;
+}
+// a stream that turned up while the camera should be off (p5's own first capture
+// finishing late, say): stop it
+function liveWhileOff() {
+  const st = video && video.elt && video.elt.srcObject;
+  return !!(st && st.getTracks && st.getTracks().some(tr => tr.readyState === 'live'));
+}
+window.addEventListener('pagehide', releaseCamera);
 
 // 20 s of phone in a row: tell the menu bar app (yellow pulsing ring + one
 // notification); if the app isn't running, the browser notifies instead.
