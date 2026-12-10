@@ -1,0 +1,9 @@
+{
+  "name": "ml-arts-lock-in-handsfree",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Camera-driven hands-free logic prototype for lock in",
+  "scripts": {
+    "test": "node tests/handsfree-logic.test.cjs"
+  }
+}
