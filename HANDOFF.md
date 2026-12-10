@@ -11,7 +11,9 @@ Continue the `lock in` product toward an iOS App Store release. The FigJam board
 
 ## Verified starting point
 
-At handoff, the linked GitHub repository is a **p5.js camera sketch**, not the native app. `main` was at `66dc70d` (`Sketch: camera really turns off after focus`) with a clean working tree before this handoff. It contains no `.xcodeproj`, `.xcworkspace`, Swift source, iOS target, Fastlane setup, or App Store Connect release configuration. The native Swift/Metal Mac app described by the board must be located in its own repository or supplied before an iOS build can be continued.
+At handoff, the linked GitHub repository is a **p5.js camera sketch**, not the native app. `main` was at `66dc70d` (`Sketch: camera really turns off after focus`) with a clean working tree before this handoff. It contains no `.xcodeproj`, `.xcworkspace`, Swift source, iOS target, Fastlane setup, or App Store Connect release configuration. The native Swift/Metal Mac app is in the separate [wl3512-lab/study-timer repository](https://github.com/wl3512-lab/study-timer).
+
+The local native checkout at `/Users/lucyliu/study-timer` was on branch `orb-engine` at `ea0681d` when checked. Its working tree has uncommitted edits in `.gitignore`, `docs/offer-rules.md`, `menubar/StudyTimerBar.swift`, and `menubar/build.sh`, plus untracked `HANDOFF.md`, `.claude/`, `graphify-out/`, `menubar/lockin.entitlements`, and `menubar/release.sh`. Review and preserve these before switching branches or cleaning the checkout; this handoff did not modify it. The GitHub `study-timer` `main` branch is at `d5fb716` and is also macOS-only.
 
 The board's target was originally the Mac menu bar: a liquid-glass orb, camera-based phone/working detection, focus timer, calendar/task offers, and a personal camera model. For iOS, first map which capabilities fit iPhone/iPad and which need a redesign; do not assume a macOS menu-bar implementation or continuous background camera access transfers directly.
 
@@ -34,9 +36,11 @@ The baseline before adding CI was **21 passing assertions/cases** via `node test
 
 The suite covers focus start/cancel timing, away pause and undo, phone alert grace/clear timing, label normalization, collection behavior, and the personal-model bridge. It does not test camera permissions, model quality, UI, iOS lifecycle/background behavior, accessibility, signing, or App Store submission.
 
+The existing native Mac app's checked-in executable also passed `./menubar/StudyTimerBar.app/Contents/MacOS/StudyTimerBar --test` during this handoff. That exercises its embedded self-tests, but the local native source has uncommitted edits and the app was not rebuilt here; rerun after rebuilding the source you choose to continue.
+
 ## Next steps
 
-1. **Find and confirm the native source.** Get the Swift app repository/build instructions from Lucy. Record the bundle identifier, supported iOS versions/devices, and whether this is an iPhone app, iPad app, or universal app.
+1. **Inspect the native source without disturbing Lucy's local work.** Start with [`wl3512-lab/study-timer`](https://github.com/wl3512-lab/study-timer) and its README/build instructions. If using `/Users/lucyliu/study-timer`, inspect `git status` first and preserve every uncommitted file. Record the current macOS bundle identifier and build process, then agree with Lucy whether to port or start a separate iOS target. Record supported iOS versions/devices and whether this is iPhone, iPad, or universal.
 2. **Reconcile product scope with the board.** The board specifies a Mac app. Define the iOS interaction model and camera behavior for foreground, interruption, lock screen, and background before porting features.
 3. **Build a release inventory.** Locate the app icon source, onboarding/orb artwork or shader, sound files, privacy text, and approved App Store screenshots. The portfolio's public case-study imagery is in [`assets/lock-in`](https://github.com/wl3512-lab/lucys-portfolio/tree/main/assets/lock-in); use it for reference, not as a substitute for production icon/screenshots. The Figma board is the source for visual/process context.
 4. **Set up the iOS release path.** Add an iOS project/target, signing and provisioning, camera usage descriptions, privacy disclosures, version/build numbering, archive export, and an App Store Connect/TestFlight checklist. Confirm current Apple requirements in the developer account before submission.
