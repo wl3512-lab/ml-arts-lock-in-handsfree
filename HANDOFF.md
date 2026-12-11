@@ -11,9 +11,9 @@ Continue the `lock in` product toward an iOS App Store release. The FigJam board
 
 ## Verified starting point
 
-At handoff, the linked GitHub repository is a **p5.js camera sketch**, not the native app. `main` was at `66dc70d` (`Sketch: camera really turns off after focus`) with a clean working tree before this handoff. It contains no `.xcodeproj`, `.xcworkspace`, Swift source, iOS target, Fastlane setup, or App Store Connect release configuration. The native Swift/Metal Mac app is in the separate [wl3512-lab/study-timer repository](https://github.com/wl3512-lab/study-timer).
+At handoff, this GitHub repository is a **p5.js camera sketch**, not the native app. `main` is at `ba9ff9c` (`docs: point release handoff to native app source`). It contains no `.xcodeproj`, `.xcworkspace`, Swift source, iOS target, Fastlane setup, or App Store Connect release configuration.
 
-The local native checkout at `/Users/lucyliu/study-timer` was on branch `orb-engine` at `ea0681d` when checked. Its working tree has uncommitted edits in `.gitignore`, `docs/offer-rules.md`, `menubar/StudyTimerBar.swift`, and `menubar/build.sh`, plus untracked `HANDOFF.md`, `.claude/`, `graphify-out/`, `menubar/lockin.entitlements`, and `menubar/release.sh`. Review and preserve these before switching branches or cleaning the checkout; this handoff did not modify it. The GitHub `study-timer` `main` branch is at `d5fb716` and is also macOS-only.
+The native Swift/Metal app is in the separate [bhauw/lock-in-redesign repository](https://github.com/bhauw/lock-in-redesign), branch `redesign`. Its latest verified source commit is [`194aca3`](https://github.com/bhauw/lock-in-redesign/commit/194aca3), which includes the latest music settings and Apple Intelligence preference. On 2026-12-10, that source built as a universal `x86_64`/`arm64` macOS app and its embedded suite passed **622 checks, 0 failures**. The app is ad-hoc signed, not Developer ID signed or notarized, and remains macOS-only. There is no iOS target or App Store Connect release configuration in either repository. Do not describe it as ready to submit to the iOS App Store.
 
 The board's target was originally the Mac menu bar: a liquid-glass orb, camera-based phone/working detection, focus timer, calendar/task offers, and a personal camera model. For iOS, first map which capabilities fit iPhone/iPad and which need a redesign; do not assume a macOS menu-bar implementation or continuous background camera access transfers directly.
 
@@ -36,7 +36,7 @@ The baseline before adding CI was **21 passing assertions/cases** via `node test
 
 The suite covers focus start/cancel timing, away pause and undo, phone alert grace/clear timing, label normalization, collection behavior, and the personal-model bridge. It does not test camera permissions, model quality, UI, iOS lifecycle/background behavior, accessibility, signing, or App Store submission.
 
-The existing native Mac app's checked-in executable also passed `./menubar/StudyTimerBar.app/Contents/MacOS/StudyTimerBar --test` during this handoff. That exercises its embedded self-tests, but the local native source has uncommitted edits and the app was not rebuilt here; rerun after rebuilding the source you choose to continue.
+The latest native Mac source built and passed `./menubar/StudyTimerBar.app/Contents/MacOS/StudyTimerBar --test` at commit `194aca3` (622 checks, 0 failures). Rebuild and rerun after any source change. The p5 sketch suite here is separate and does not cover the native UI, camera behavior, iOS lifecycle/background behavior, accessibility, signing, or App Store submission.
 
 ## Next steps
 
@@ -51,6 +51,8 @@ The existing native Mac app's checked-in executable also passed `./menubar/Study
 ## Product and research findings from the board
 
 - Product rule: machine learning should remove a step, not add one. Starting remains user-controlled and a start countdown can be cancelled.
+- Lucy's model preference: use Apple Intelligence on-device when the platform supports it; use deterministic rules when it does not. Do not add Gemini or another cloud-model fallback. The current Mac implementation follows this preference; it needs a deliberate iOS equivalent and fresh privacy review during the port.
+- Music settings: only show the playlist-link field when “open when a session starts” is enabled. With the switch off, hide the link area.
 - A wrong pause needs a one-tap undo. Walking away for about 10 seconds pauses; a short stretch should not.
 - A phone signal dims/alerts only after a sustained confident detection. False accusations while writing on paper were the most damaging error in the five-person test.
 - The five-person test found strong interest (four of five would use it), but also false phone detections and onboarding uncertainty. A second test with new people is needed before claiming improved accuracy.
