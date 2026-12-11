@@ -20,4 +20,4 @@ GitHub Actions runs this command for every push to `main` and every pull request
 
 ## Project boundary
 
-This repository contains the p5.js camera sketch and its supporting materials. It does not contain the native lock in app, an iOS app target, or App Store Connect configuration. See [`HANDOFF.md`](HANDOFF.md) for the verified release handoff and next steps.
+This repository contains the p5.js camera sketch and its supporting materials. It does not contain the native macOS lock in app or Apple Developer release configuration. The intended product is the Mac app; an iPhone version is out of scope. See [`HANDOFF.md`](HANDOFF.md) for the verified release handoff and next steps.
